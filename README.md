@@ -1,5 +1,14 @@
 # Claude Snapshot (WoW Forever)
 
-Saves character, gear, bags, professions, talents and quest log to SavedVariables.
+Saves each character's info to SavedVariables so Claude can read it:
+level/class/stats/gold, equipped gear (with stats), bags, bank, professions, talents and quest log.
 
-In game: `/snap`, then `/reload`. Output: `WTF/Account/<account>/SavedVariables/ClaudeSnapshot.lua`
+## Install
+Copy `ClaudeSnapshot.toc` and `ClaudeSnapshot.lua` into
+`World of Warcraft/_forever_/Interface/AddOns/ClaudeSnapshot/`.
+
+## Use
+- Saves automatically ~5 s after login and whenever gear or bags change (never at logout, when the game has already unloaded character data).
+- The bank can only be read while it's open: open and close a banker once per character; the last bank read is kept.
+- `/snap` saves right away. WoW only writes the file on `/reload` or logout.
+- One entry per character in `WTF/Account/<account>/SavedVariables/ClaudeSnapshot.lua`.

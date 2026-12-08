@@ -46,11 +46,13 @@ sections.equipped = function(db)
   end
 end
 
-sections.bags = function(db)
-  db.bags = {}
+local bankOpen = false
+
+local function readBags(list, bagIDs)
   local numSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
-  for bag = 0, 4 do
-    for slot = 1, (numSlots(bag) or 0) do
+  for _, bag in ipairs(bagIDs) do
+    local okN, nSlots = pcall(numSlots, bag)
+    for slot = 1, ((okN and nSlots) or 0) do
       local link, count
       if C_Container and C_Container.GetContainerItemInfo then
         local info = C_Container.GetContainerItemInfo(bag, slot)
@@ -60,8 +62,25 @@ sections.bags = function(db)
         link, count = l, c
       end
       local d = itemData(link, count)
-      if d then d.bag, d.bagSlot = bag, slot; table.insert(db.bags, d) end
+      if d then d.bag, d.bagSlot = bag, slot; table.insert(list, d) end
     end
+  end
+end
+
+sections.bags = function(db)
+  db.bags = {}
+  readBags(db.bags, {0, 1, 2, 3, 4})
+end
+
+-- bank can only be read while the bank window is open; otherwise keep the last bank read
+sections.bank = function(db)
+  if bankOpen then
+    db.bank = {}
+    readBags(db.bank, {-1, 5, 6, 7, 8, 9, 10, 11, 12})
+    db.bankTime = db.time
+  else
+    local old = type(ClaudeSnapshotDB) == "table" and ClaudeSnapshotDB[UnitName("player") or "?"]
+    if type(old) == "table" then db.bank, db.bankTime = old.bank, old.bankTime end
   end
 end
 
@@ -82,15 +101,52 @@ end
 
 sections.talents = function(db)
   db.talents = {}
-  if GetNumTalentTabs and GetTalentTabInfo then
+  db.talentApi = {
+    GetNumTalentTabs = type(GetNumTalentTabs), GetTalentTabInfo = type(GetTalentTabInfo),
+    GetNumTalents = type(GetNumTalents), GetTalentInfo = type(GetTalentInfo),
+    C_ClassTalents = type(C_ClassTalents), C_Traits = type(C_Traits),
+    C_SpecializationInfo = type(C_SpecializationInfo), UnitCharacterPoints = type(UnitCharacterPoints),
+  }
+  if UnitCharacterPoints then
+    local ok, free = pcall(UnitCharacterPoints, "player")
+    if ok then db.talentPointsFree = free end
+  end
+  -- Classic-style talent trees
+  if GetNumTalentTabs and GetNumTalentTabs() > 0 then
     for t = 1, GetNumTalentTabs() do
-      local r = {GetTalentTabInfo(t)}
-      local tabName, spent = nil, nil
+      local tab = { talents = {} }
+      local r = { GetTalentTabInfo(t) }
       for _, v in ipairs(r) do
-        if type(v) == "string" and not tabName then tabName = v end
-        if type(v) == "number" then spent = v end
+        if type(v) == "string" and not tab.name then tab.name = v end
+        if type(v) == "number" then tab.spentGuess = v end
       end
-      db.talents[tabName or tostring(t)] = spent
+      local n = GetNumTalents and GetNumTalents(t) or 0
+      local spent = 0
+      for i = 1, n do
+        local name, _, tier, column, rank, maxRank = GetTalentInfo(t, i)
+        if name and rank and rank > 0 then
+          table.insert(tab.talents, name .. " " .. rank .. "/" .. (maxRank or "?"))
+          spent = spent + rank
+        end
+      end
+      tab.spent = spent
+      db.talents[tab.name or tostring(t)] = tab
+    end
+  -- Modern talent trees (loadout system)
+  elseif C_ClassTalents and C_Traits and C_ClassTalents.GetActiveConfigID then
+    local configID = C_ClassTalents.GetActiveConfigID()
+    local info = configID and C_Traits.GetConfigInfo(configID)
+    local treeID = info and info.treeIDs and info.treeIDs[1]
+    if treeID then
+      for _, nodeID in ipairs(C_Traits.GetTreeNodes(treeID)) do
+        local node = C_Traits.GetNodeInfo(configID, nodeID)
+        if node and node.activeRank and node.activeRank > 0 and node.activeEntry then
+          local entry = C_Traits.GetEntryInfo(configID, node.activeEntry.entryID)
+          local def = entry and entry.definitionID and C_Traits.GetDefinitionInfo(entry.definitionID)
+          local spellName = def and def.spellID and ((C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(def.spellID)) or (GetSpellInfo and GetSpellInfo(def.spellID)))
+          table.insert(db.talents, (spellName or ("node " .. nodeID)) .. " " .. node.activeRank .. "/" .. (node.maxRanks or "?"))
+        end
+      end
     end
   end
 end
@@ -115,7 +171,7 @@ sections.quests = function(db)
   end
 end
 
-local order = {"character","equipped","bags","skills","talents","quests"}
+local order = {"character","equipped","bags","bank","skills","talents","quests"}
 
 local function snap()
   local db = { time = date("%Y-%m-%d %H:%M:%S"), errors = {} }
@@ -123,18 +179,50 @@ local function snap()
     local ok, err = pcall(sections[k], db)
     if not ok then db.errors[k] = tostring(err) end
   end
-  ClaudeSnapshotDB = db
-  return db
+  -- ignore empty reads (game not fully loaded / logging out)
+  if not db.health or db.health == 0 then return db, false end
+  -- keep one entry per character (account-wide file)
+  if type(ClaudeSnapshotDB) ~= "table" or ClaudeSnapshotDB.bags then ClaudeSnapshotDB = {} end
+  for k, v in pairs(ClaudeSnapshotDB) do  -- drop old bad keys like "Name-"
+    if type(v) == "table" and (v.health == 0 or k:sub(-1) == "-") then ClaudeSnapshotDB[k] = nil end
+  end
+  ClaudeSnapshotDB[db.name or "?"] = db
+  return db, true
 end
 
+-- auto-snapshot shortly after login and when gear/bags change (never at logout)
+local pending = false
+local function queue(delay)
+  if pending or not C_Timer then return end
+  pending = true
+  C_Timer.After(delay, function() pending = false; pcall(snap) end)
+end
 local f = CreateFrame("Frame")
-f:RegisterEvent("PLAYER_LOGOUT")
-f:SetScript("OnEvent", function() pcall(snap) end)
+f:RegisterEvent("PLAYER_ENTERING_WORLD")
+f:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+f:RegisterEvent("BAG_UPDATE_DELAYED")
+f:RegisterEvent("PLAYER_LEVEL_UP")
+f:RegisterEvent("BANKFRAME_OPENED")
+f:RegisterEvent("BANKFRAME_CLOSED")
+f:RegisterEvent("PLAYERBANKSLOTS_CHANGED")
+f:SetScript("OnEvent", function(_, ev)
+  if ev == "BANKFRAME_OPENED" then
+    bankOpen = true
+    if C_Timer then C_Timer.After(1, function() pcall(snap) end) else pcall(snap) end
+    return
+  elseif ev == "BANKFRAME_CLOSED" then
+    pcall(snap)  -- final read while slots are still available
+    bankOpen = false
+    return
+  end
+  queue(ev == "PLAYER_ENTERING_WORLD" and 5 or 2)
+end)
 
 SLASH_CLAUDESNAP1 = "/snap"
 SlashCmdList.CLAUDESNAP = function()
-  local db = snap()
+  local db, ok = snap()
+  if not ok then print("|cffff5555Claude Snapshot:|r character data not ready yet, try again in a few seconds."); return end
   local n = db.bags and #db.bags or 0
-  print("|cff66ccffClaude Snapshot:|r saved " .. n .. " bag items. Type /reload to write it to disk.")
+  print("|cff66ccffClaude Snapshot:|r saved " .. (db.name or "?") .. " (" .. n .. " bag items). Type /reload to write it to disk.")
   for k, e in pairs(db.errors) do print("|cffff5555Claude Snapshot (" .. k .. "):|r " .. e) end
 end
