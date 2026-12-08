@@ -311,18 +311,34 @@ local function fillMissingStats(pass)
   elseif pass > 0 then print("|cff66ccffClaude Snapshot:|r AH scan done (" .. missing .. " items still without stats). /reload to save.") end
 end
 
--- Full scan, modern AH
+-- Full scan, modern AH: processed in small chunks per frame so the game doesn't freeze
+local GetItemInfoInstant = GetItemInfoInstant or (C_Item and C_Item.GetItemInfoInstant)
+local scanning = false
 local function ahReplicate()
+  if scanning then return end
+  scanning = true
   local n = C_AuctionHouse.GetNumReplicateItems() or 0
   local st = ahStore()
-  for k, d in pairs(st.items) do if not d.link then st.items[k] = nil end end  -- browse-only rows
+  for k, d in pairs(st.items) do if not d.link then st.items[k] = nil end end  -- old browse-only rows
   st.lastScan = date("%Y-%m-%d %H:%M"); st.scannedBy = UnitName("player")
-  for i = 0, n - 1 do
-    local _, _, count, _, usable, _, _, _, _, buyout = C_AuctionHouse.GetReplicateItemInfo(i)
-    local link = C_AuctionHouse.GetReplicateItemLink(i)
-    if link and buyout and buyout > 0 then recordListing(link, count, buyout, usable) end
+  local i, CHUNK = 0, 300
+  local function step()
+    local stop = math.min(i + CHUNK, n)
+    for idx = i, stop - 1 do
+      local _, _, count, quality, usable, _, _, _, _, buyout, _, _, _, _, _, _, itemID = C_AuctionHouse.GetReplicateItemInfo(idx)
+      if usable ~= false and (quality or 0) >= 2 and buyout and buyout > 0 and itemID then
+        local equipLoc = GetItemInfoInstant and select(4, GetItemInfoInstant(itemID))
+        if equipLoc and equipLoc ~= "" then
+          local link = C_AuctionHouse.GetReplicateItemLink(idx)
+          if link then recordListing(link, count, buyout, usable) end
+        end
+      end
+    end
+    i = stop
+    if i < n then C_Timer.After(0, step)
+    else scanning = false; fillMissingStats(1) end
   end
-  fillMissingStats(1)
+  step()
 end
 
 -- Classic AH (QueryAuctionItems, incl. getAll scans)
@@ -339,17 +355,21 @@ local function ahClassicList()
 end
 
 local ah = CreateFrame("Frame")
-for _, ev in ipairs({"AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
-                     "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_ITEM_LIST_UPDATE", "REPLICATE_ITEM_LIST_UPDATE"}) do
+for _, ev in ipairs({"ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_ITEM_LIST_UPDATE", "REPLICATE_ITEM_LIST_UPDATE", "PLAYER_LOGIN"}) do
   pcall(ah.RegisterEvent, ah, ev)
 end
 ah:SetScript("OnEvent", function(_, ev, arg1)
-  if ev == "REPLICATE_ITEM_LIST_UPDATE" then
+  if ev == "PLAYER_LOGIN" then
+    -- drop stat-less browse rows saved by older versions (they bloat the file)
+    if type(ClaudeSnapshotAH) == "table" and type(ClaudeSnapshotAH.items) == "table" then
+      for k, d in pairs(ClaudeSnapshotAH.items) do if not d.link then ClaudeSnapshotAH.items[k] = nil end end
+    end
+  elseif ev == "REPLICATE_ITEM_LIST_UPDATE" then
     local ok, err = pcall(ahReplicate)
     if not ok then print("|cffff5555Claude Snapshot AH:|r " .. tostring(err)) end
   elseif ev == "AUCTION_ITEM_LIST_UPDATE" then pcall(ahClassicList)
   elseif ev == "ITEM_SEARCH_RESULTS_UPDATED" then pcall(ahModernItem, arg1)
-  else pcall(ahModernBrowse) end
+  end
 end)
 
 local function startScan()
