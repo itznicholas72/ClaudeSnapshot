@@ -244,12 +244,18 @@ local function ahModernBrowse()
       local info = C_AuctionHouse.GetItemKeyInfo and C_AuctionHouse.GetItemKeyInfo(k)
       local name = info and info.itemName
       local _, _, quality, ilvl, req, itype, isub, _, equipLoc = GetItemInfo(k.itemID)
+      local lvl = UnitLevel("player") or 60
+      local q = (info and info.quality) or quality or 0
+      if not equipLoc or equipLoc == "" or q < 2 or (req and (req > lvl + 3 or req < lvl - 12)) then
+        -- skip non-gear and out-of-range items
+      else
       ahRecord(k.itemID .. ":" .. (k.itemSuffix or 0), {
         name = name, itemID = k.itemID, suffix = k.itemSuffix, quality = (info and info.quality) or quality,
         ilvl = k.itemLevel or ilvl, req = req, type = itype, subtype = isub,
         slot = (equipLoc and equipLoc ~= "") and equipLoc or nil,
         minPrice = r.minPrice, qty = r.totalQuantity,
       })
+      end
     end
   end
 end
@@ -309,6 +315,7 @@ end
 local function ahReplicate()
   local n = C_AuctionHouse.GetNumReplicateItems() or 0
   local st = ahStore()
+  for k, d in pairs(st.items) do if not d.link then st.items[k] = nil end end  -- browse-only rows
   st.lastScan = date("%Y-%m-%d %H:%M"); st.scannedBy = UnitName("player")
   for i = 0, n - 1 do
     local _, _, count, _, usable, _, _, _, _, buyout = C_AuctionHouse.GetReplicateItemInfo(i)
@@ -348,7 +355,7 @@ end)
 local function startScan()
   if C_AuctionHouse and C_AuctionHouse.ReplicateItems then
     C_AuctionHouse.ReplicateItems()
-    print("|cff66ccffClaude Snapshot:|r full AH scan started, give it ~30 seconds. (Allowed once every 15 min.)")
+    print("|cff66ccffClaude Snapshot:|r full AH scan requested. If no 'scan done' message within ~1 min, the 15-min cooldown is active (last scan: " .. tostring(ahStore().lastScan) .. ").")
   elseif QueryAuctionItems and CanSendAuctionQuery then
     local _, canAll = CanSendAuctionQuery()
     if canAll then
