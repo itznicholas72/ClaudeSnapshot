@@ -12,3 +12,8 @@ Copy `ClaudeSnapshot.toc` and `ClaudeSnapshot.lua` into
 - The bank can only be read while it's open: open and close a banker once per character; the last bank read is kept.
 - `/snap` saves right away. WoW only writes the file on `/reload` or logout.
 - One entry per character in `WTF/Account/<account>/SavedVariables/ClaudeSnapshot.lua`.
+
+## Auction House recorder
+While the AH is open, every search you run is saved to `ClaudeSnapshotAH` (name, quality, required level, slot, armor type, lowest price; full stats when you click into an item).
+- `/snapah` shows how many items are recorded, `/snapah clear` resets them.
+- `/reload` to write them to disk.

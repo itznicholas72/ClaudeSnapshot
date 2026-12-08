@@ -3,6 +3,6 @@
 ## Notes: Saves your character, gear, bags, professions and quests to SavedVariables so Claude can read them. Type /snap then /reload.
 ## Author: Nicholas
 ## Version: 1.0
-## SavedVariables: ClaudeSnapshotDB
+## SavedVariables: ClaudeSnapshotDB, ClaudeSnapshotAH
 
 ClaudeSnapshot.lua

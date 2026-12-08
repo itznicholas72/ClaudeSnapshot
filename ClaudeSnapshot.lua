@@ -218,6 +218,91 @@ f:SetScript("OnEvent", function(_, ev)
   queue(ev == "PLAYER_ENTERING_WORLD" and 5 or 2)
 end)
 
+-- ===== Auction House recorder =====
+-- Saves what you browse at the AH (account-wide, newest search wins per item) so Claude can pick upgrades.
+local function ahStore()
+  ClaudeSnapshotAH = type(ClaudeSnapshotAH) == "table" and ClaudeSnapshotAH or {}
+  ClaudeSnapshotAH.items = ClaudeSnapshotAH.items or {}
+  return ClaudeSnapshotAH
+end
+
+local function ahRecord(key, rec)
+  local st = ahStore()
+  rec.seen = date("%Y-%m-%d %H:%M")
+  st.items[key] = rec
+  st.updated = rec.seen
+end
+
+-- Modern AH (C_AuctionHouse): browse results give one row per item (+suffix) with the lowest price
+local function ahModernBrowse()
+  if not (C_AuctionHouse and C_AuctionHouse.GetBrowseResults) then return end
+  for _, r in ipairs(C_AuctionHouse.GetBrowseResults() or {}) do
+    local k = r.itemKey
+    if k and k.itemID then
+      local info = C_AuctionHouse.GetItemKeyInfo and C_AuctionHouse.GetItemKeyInfo(k)
+      local name = info and info.itemName
+      local _, _, quality, ilvl, req, itype, isub, _, equipLoc = GetItemInfo(k.itemID)
+      ahRecord(k.itemID .. ":" .. (k.itemSuffix or 0), {
+        name = name, itemID = k.itemID, suffix = k.itemSuffix, quality = (info and info.quality) or quality,
+        ilvl = k.itemLevel or ilvl, req = req, type = itype, subtype = isub,
+        slot = (equipLoc and equipLoc ~= "") and equipLoc or nil,
+        minPrice = r.minPrice, qty = r.totalQuantity,
+      })
+    end
+  end
+end
+
+-- Modern AH: clicking into an item lists individual auctions, which carry full item links (stats)
+local function ahModernItem(itemKey)
+  if not (C_AuctionHouse and C_AuctionHouse.GetNumItemSearchResults and itemKey) then return end
+  local n = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
+  for i = 1, n do
+    local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
+    if r and r.itemLink then
+      local d = itemData(r.itemLink)
+      d.minPrice, d.qty = r.buyoutAmount or r.bidAmount, r.quantity
+      local key = itemKey.itemID .. ":" .. (itemKey.itemSuffix or 0) .. ":" .. i
+      ahRecord(key, d)
+    end
+  end
+end
+
+-- Classic AH (QueryAuctionItems): every listing has a link
+local function ahClassicList()
+  if not (GetNumAuctionItems and GetAuctionItemLink) then return end
+  local n = GetNumAuctionItems("list") or 0
+  for i = 1, n do
+    local link = GetAuctionItemLink("list", i)
+    if link then
+      local _, _, count, _, _, _, _, _, _, buyout = GetAuctionItemInfo("list", i)
+      local d = itemData(link, count)
+      d.minPrice = buyout
+      local key = link:match("item:([%-?%d:]+)") or link
+      local old = ahStore().items[key]
+      if not old or (buyout and buyout > 0 and (not old.minPrice or buyout < old.minPrice)) then ahRecord(key, d) end
+    end
+  end
+end
+
+local ah = CreateFrame("Frame")
+for _, ev in ipairs({"AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
+                     "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_ITEM_LIST_UPDATE"}) do
+  pcall(ah.RegisterEvent, ah, ev)
+end
+ah:SetScript("OnEvent", function(_, ev, arg1)
+  if ev == "AUCTION_ITEM_LIST_UPDATE" then pcall(ahClassicList)
+  elseif ev == "ITEM_SEARCH_RESULTS_UPDATED" then pcall(ahModernItem, arg1)
+  else pcall(ahModernBrowse) end
+end)
+
+SLASH_CLAUDEAH1 = "/snapah"
+SlashCmdList.CLAUDEAH = function(msg)
+  if msg == "clear" then ClaudeSnapshotAH = {}; print("|cff66ccffClaude Snapshot:|r AH records cleared."); return end
+  local n = 0
+  for _ in pairs(ahStore().items) do n = n + 1 end
+  print("|cff66ccffClaude Snapshot:|r " .. n .. " AH items recorded. /reload to save. (/snapah clear to reset)")
+end
+
 SLASH_CLAUDESNAP1 = "/snap"
 SlashCmdList.CLAUDESNAP = function()
   local db, ok = snap()
