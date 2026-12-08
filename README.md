@@ -15,5 +15,6 @@ Copy `ClaudeSnapshot.toc` and `ClaudeSnapshot.lua` into
 
 ## Auction House recorder
 While the AH is open, every search you run is saved to `ClaudeSnapshotAH` (name, quality, required level, slot, armor type, lowest price; full stats when you click into an item).
+- `/snapah scan` (AH open) runs a full AH scan and keeps green+ gear the current character can use, from 12 levels below to 3 above (once per 15 min). Auctionator's Full Scan is captured too.
 - `/snapah` shows how many items are recorded, `/snapah clear` resets them.
 - `/reload` to write them to disk.

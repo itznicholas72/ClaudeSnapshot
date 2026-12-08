@@ -233,6 +233,8 @@ local function ahRecord(key, rec)
   st.updated = rec.seen
 end
 
+local recordListing  -- defined below
+
 -- Modern AH (C_AuctionHouse): browse results give one row per item (+suffix) with the lowest price
 local function ahModernBrowse()
   if not (C_AuctionHouse and C_AuctionHouse.GetBrowseResults) then return end
@@ -259,48 +261,115 @@ local function ahModernItem(itemKey)
   for i = 1, n do
     local r = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
     if r and r.itemLink then
-      local d = itemData(r.itemLink)
-      d.minPrice, d.qty = r.buyoutAmount or r.bidAmount, r.quantity
-      local key = itemKey.itemID .. ":" .. (itemKey.itemSuffix or 0) .. ":" .. i
-      ahRecord(key, d)
+      recordListing(r.itemLink, r.quantity, r.buyoutAmount or r.bidAmount, nil)
     end
   end
 end
 
--- Classic AH (QueryAuctionItems): every listing has a link
+-- Keep only gear this character could use now or soon
+local function wantGear(d, usable)
+  if not d or not d.slot or d.slot == "INVTYPE_NON_EQUIP_IGNORE" or d.slot == "INVTYPE_TABARD" or d.slot == "INVTYPE_BODY" then return false end
+  if (d.quality or 0) < 2 then return false end            -- green or better
+  local lvl = UnitLevel("player") or 60
+  if d.req and (d.req > lvl + 3 or d.req < lvl - 12) then return false end
+  return usable ~= false
+end
+
+recordListing = function(link, count, buyout, usable)
+  local d = itemData(link, count)
+  if not wantGear(d, usable) then return end
+  d.minPrice = buyout
+  local key = (link:match("item:([%-%d:]+)") or link)
+  local st = ahStore()
+  local old = st.items[key]
+  if old and old.minPrice and buyout and buyout >= old.minPrice then
+    old.usableBy = old.usableBy or {}; old.usableBy[UnitName("player")] = true
+    return
+  end
+  d.usableBy = (old and old.usableBy) or {}
+  d.usableBy[UnitName("player")] = true
+  ahRecord(key, d)
+end
+
+-- Retry stats for items that weren't cached yet
+local function fillMissingStats(pass)
+  local missing = 0
+  for _, d in pairs(ahStore().items) do
+    if d.link and not d.stats then
+      local fresh = itemData(d.link)
+      if fresh.stats then d.stats = fresh.stats; d.req = d.req or fresh.req; d.subtype = d.subtype or fresh.subtype
+      else missing = missing + 1 end
+    end
+  end
+  if missing > 0 and pass < 5 and C_Timer then C_Timer.After(3, function() fillMissingStats(pass + 1) end)
+  elseif pass > 0 then print("|cff66ccffClaude Snapshot:|r AH scan done (" .. missing .. " items still without stats). /reload to save.") end
+end
+
+-- Full scan, modern AH
+local function ahReplicate()
+  local n = C_AuctionHouse.GetNumReplicateItems() or 0
+  local st = ahStore()
+  st.lastScan = date("%Y-%m-%d %H:%M"); st.scannedBy = UnitName("player")
+  for i = 0, n - 1 do
+    local _, _, count, _, usable, _, _, _, _, buyout = C_AuctionHouse.GetReplicateItemInfo(i)
+    local link = C_AuctionHouse.GetReplicateItemLink(i)
+    if link and buyout and buyout > 0 then recordListing(link, count, buyout, usable) end
+  end
+  fillMissingStats(1)
+end
+
+-- Classic AH (QueryAuctionItems, incl. getAll scans)
 local function ahClassicList()
   if not (GetNumAuctionItems and GetAuctionItemLink) then return end
   local n = GetNumAuctionItems("list") or 0
   for i = 1, n do
     local link = GetAuctionItemLink("list", i)
     if link then
-      local _, _, count, _, _, _, _, _, _, buyout = GetAuctionItemInfo("list", i)
-      local d = itemData(link, count)
-      d.minPrice = buyout
-      local key = link:match("item:([%-?%d:]+)") or link
-      local old = ahStore().items[key]
-      if not old or (buyout and buyout > 0 and (not old.minPrice or buyout < old.minPrice)) then ahRecord(key, d) end
+      local _, _, count, _, canUse, _, _, _, _, buyout = GetAuctionItemInfo("list", i)
+      if buyout and buyout > 0 then recordListing(link, count, buyout, canUse) end
     end
   end
 end
 
 local ah = CreateFrame("Frame")
 for _, ev in ipairs({"AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
-                     "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_ITEM_LIST_UPDATE"}) do
+                     "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_ITEM_LIST_UPDATE", "REPLICATE_ITEM_LIST_UPDATE"}) do
   pcall(ah.RegisterEvent, ah, ev)
 end
 ah:SetScript("OnEvent", function(_, ev, arg1)
-  if ev == "AUCTION_ITEM_LIST_UPDATE" then pcall(ahClassicList)
+  if ev == "REPLICATE_ITEM_LIST_UPDATE" then
+    local ok, err = pcall(ahReplicate)
+    if not ok then print("|cffff5555Claude Snapshot AH:|r " .. tostring(err)) end
+  elseif ev == "AUCTION_ITEM_LIST_UPDATE" then pcall(ahClassicList)
   elseif ev == "ITEM_SEARCH_RESULTS_UPDATED" then pcall(ahModernItem, arg1)
   else pcall(ahModernBrowse) end
 end)
 
+local function startScan()
+  if C_AuctionHouse and C_AuctionHouse.ReplicateItems then
+    C_AuctionHouse.ReplicateItems()
+    print("|cff66ccffClaude Snapshot:|r full AH scan started, give it ~30 seconds. (Allowed once every 15 min.)")
+  elseif QueryAuctionItems and CanSendAuctionQuery then
+    local _, canAll = CanSendAuctionQuery()
+    if canAll then
+      QueryAuctionItems("", nil, nil, 0, false, 0, true)
+      print("|cff66ccffClaude Snapshot:|r full AH scan started, give it ~30 seconds.")
+    else
+      print("|cffff5555Claude Snapshot:|r full scan is on cooldown (15 min). Try again later.")
+    end
+  else
+    print("|cffff5555Claude Snapshot:|r this client has no full-scan API.")
+  end
+end
+
 SLASH_CLAUDEAH1 = "/snapah"
 SlashCmdList.CLAUDEAH = function(msg)
+  msg = (msg or ""):lower()
   if msg == "clear" then ClaudeSnapshotAH = {}; print("|cff66ccffClaude Snapshot:|r AH records cleared."); return end
+  if msg == "scan" then startScan(); return end
   local n = 0
   for _ in pairs(ahStore().items) do n = n + 1 end
-  print("|cff66ccffClaude Snapshot:|r " .. n .. " AH items recorded. /reload to save. (/snapah clear to reset)")
+  print("|cff66ccffClaude Snapshot:|r " .. n .. " AH items recorded. '/snapah scan' (AH open) scans everything; /reload to save.")
 end
 
 SLASH_CLAUDESNAP1 = "/snap"
